@@ -44,7 +44,7 @@ const FB_EMAIL    = process.env.FACEBOOK_EMAIL;
 const FB_PASS     = process.env.FACEBOOK_PASSWORD || process.env.FACEBOOK_PASS || process.env.FACEBOOK_PW;
 const BASE_URL    = 'https://www.facebook.com';
 const MAX_BLOCKS  = Number(process.env.MAX_BLOCKS || 5);
-const MAX_SCANS   = 10;            // stop after this many *unproductive* scans
+const MAX_SCANS   = 100;            // stop after this many *unproductive* scans
 
 const AFTER_BLOCK_DELAY  = 1500;   // ms pause after each successful block
 const BLOCK_ITEM_TIMEOUT = 6000;   // ms to wait for “Block …” menu item
