@@ -1,0 +1,65 @@
+###############################################################################
+#  Node / TypeScript basics
+###############################################################################
+# dependency directories
+node_modules/
+
+# lockfiles you don’t want if you’re using a different manager
+npm-shrinkwrap.json
+.pnp.*
+.pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# build artefacts
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+
+###############################################################################
+#  Playwright artefacts
+###############################################################################
+# test reports & run artefacts
+playwright-report/
+test-results/
+trace.zip
+videos/
+screenshots/
+
+# Playwright’s local browser cache
+playwright/.cache/
+
+###############################################################################
+#  Environment & secrets
+###############################################################################
+.env
+.env.*          # keep .env.example or template if you like
+*.key
+*.pem
+
+###############################################################################
+#  Logs
+###############################################################################
+logs/
+*.log
+*.log.*
+
+###############################################################################
+#  IDE / editor cruft
+###############################################################################
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+###############################################################################
+#  OS-generated clutter
+###############################################################################
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Icon?
