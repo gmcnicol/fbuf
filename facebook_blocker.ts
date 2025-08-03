@@ -1,4 +1,4 @@
-// facebook_blocker.ts — v3.2
+// facebook_blocker.ts — v3.3.3
 // -------------------------------------------------------------
 // Playwright script: log into Facebook and **block** any profile that
 // appears in your feed with a visible "Follow" button (meaning you do
@@ -7,7 +7,15 @@
 //   • **pause completely** so you can solve captchas / 2‑FA / checkpoints
 //   • resume **only after you press <ENTER> while on the News Feed**
 //   • for every visible Follow‑button, open the post menu and **Block**
-//   • scroll + repeat until MAX_BLOCKS or 100 scrolls are reached
+//   • scroll + repeat until MAX_BLOCKS or 10 *consecutive* scans without a
+//     block are reached
+// -------------------------------------------------------------
+// v3.3.3 — Fixes
+//   • **Selector bug**: improper CSS selector (`div[@aria-label…]`) caused
+//     "Unsupported token @" errors. Replaced with proper XPath/CSS combos:
+//       – `postRoot` uses an XPath ancestor lookup.
+//       – `menuBtn` uses CSS `div[aria-label="Actions for this post"]`.
+//   • Added `const MENU_SELECTOR` for easy tweaking.
 // -------------------------------------------------------------
 // ⚠️  DISCLAIMER
 // Automating Facebook almost certainly violates its Terms of Service.
@@ -36,6 +44,13 @@ const FB_EMAIL    = process.env.FACEBOOK_EMAIL;
 const FB_PASS     = process.env.FACEBOOK_PASSWORD || process.env.FACEBOOK_PASS || process.env.FACEBOOK_PW;
 const BASE_URL    = 'https://www.facebook.com';
 const MAX_BLOCKS  = Number(process.env.MAX_BLOCKS || 5);
+const MAX_SCANS   = 10;            // stop after this many *unproductive* scans
+
+const AFTER_BLOCK_DELAY  = 1500;   // ms pause after each successful block
+const BLOCK_ITEM_TIMEOUT = 6000;   // ms to wait for “Block …” menu item
+
+// Post‑menu selector used throughout the script
+const MENU_SELECTOR = 'div[aria-label="Actions for this post"]';
 
 if (!FB_EMAIL || !FB_PASS) throw new Error('FACEBOOK_EMAIL / FACEBOOK_PASSWORD not set in .env');
 
@@ -54,7 +69,20 @@ function waitForEnter(): Promise<void> {
 
 async function scrollToLoadMore(page: Page) {
   await page.evaluate(() => window.scrollBy(0, window.innerHeight * 0.8));
-  await page.waitForTimeout(1200);               // allow posts to lazy‑load
+  await page.waitForTimeout(1500);               // allow posts to lazy‑load
+}
+
+async function wiggleScroll(page: Page) {
+  // A slight scroll helps FB re‑focus event handlers after DOM mutations
+  await page.evaluate(() => window.scrollBy(0, window.innerHeight * 0.25));
+  await page.waitForTimeout(400);
+}
+
+async function reloadFeed(page: Page) {
+  console.log('       🔄  Reloading News Feed after timeout …');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('div[role="feed"], div[role="main"]', { timeout: 0 });
+  await page.waitForTimeout(2000); // let FB hydrate the DOM
 }
 
 // ---------------------------------------------------------------------------
@@ -63,12 +91,9 @@ async function scrollToLoadMore(page: Page) {
 async function login(page: Page) {
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
 
-  // Fill credentials **once** and submit. We purposely *don\'t* wait for
-  // navigation here because Facebook may bounce through several intermediate
-  // routes (captcha, 2‑FA, review checkpoints) and resolving too early/late
-  // can leave Playwright in an unpredictable state.
-  await page.fill('input[name="email"]', FB_EMAIL);
-  await page.fill('input[name="pass"]',  FB_PASS);
+  // Fill credentials **once** and submit.
+  await page.fill('input[name="email"]', FB_EMAIL!);
+  await page.fill('input[name="pass"]',  FB_PASS!);
   await page.click('button[type="submit"]');
 
   console.log('🔐  Credentials submitted. Finish any captcha or 2‑FA steps manually.');
@@ -97,16 +122,17 @@ async function getAuthorName(span: Locator): Promise<string> {
 // ---------------------------------------------------------------------------
 async function blockViaFollowButtons(page: Page) {
   let blocked = 0;
-  let scrolls = 0;
-  const MAX_SCROLLS = 100;
+  let scansWithoutBlocks = 0;
 
-  while (blocked < MAX_BLOCKS && scrolls < MAX_SCROLLS) {
-    console.log(`\n🔄  Scan ${scrolls + 1}: currently blocked ${blocked}/${MAX_BLOCKS}`);
+  while (blocked < MAX_BLOCKS && scansWithoutBlocks < MAX_SCANS) {
+    console.log(`\n🔄  Scan ${scansWithoutBlocks + 1}: currently blocked ${blocked}/${MAX_BLOCKS}`);
 
     // All visible "Follow" <span>s that are direct children of button‑divs
     const followSpans = page.locator('div[role="button"] > span:visible', { hasText: 'Follow' });
     const count = await followSpans.count();
     console.log(`   • Found ${count} candidate Follow buttons`);
+
+    let blockedThisScan = false;
 
     for (let i = 0; i < count && blocked < MAX_BLOCKS; i++) {
       const span    = followSpans.nth(i);
@@ -115,13 +141,13 @@ async function blockViaFollowButtons(page: Page) {
       console.log(`     • Processing ${author} …`);
 
       // Climb up until we reach an element that contains the post‑menu button
-      const postRoot = span.locator('xpath=ancestor::*[descendant::div[@aria-label="Actions for this post"]][1]');
+      const postRoot = span.locator('xpath=ancestor::*[.//div[@aria-label="Actions for this post"]][1]');
       if (await postRoot.count() === 0) {
         console.log(`       ⏭  No post container for ${author}`);
         continue;
       }
 
-      const menuBtn = postRoot.locator('div[aria-label="Actions for this post"]').first();
+      const menuBtn = postRoot.locator(MENU_SELECTOR).first();
       if (await menuBtn.count() === 0) {
         console.log(`       ⏭  No menu button for ${author}`);
         continue;
@@ -135,29 +161,45 @@ async function blockViaFollowButtons(page: Page) {
       try {
         // Wait for the menu item containing "Block" (text varies per author)
         const blockItem = page.getByRole('menuitem', { name: /\bBlock\b/i }).last();
-        await blockItem.waitFor({ state: 'visible', timeout: 4000 });
+        await blockItem.waitFor({ state: 'visible', timeout: BLOCK_ITEM_TIMEOUT });
         await blockItem.scrollIntoViewIfNeeded();
         await blockItem.click();
 
         // Some flows show a confirmation dialog, others block immediately.
-        // We try to click Confirm if present, otherwise carry on.
         const confirmBtn = page.getByRole('button', { name: /Confirm|Block/i }).first();
         if (await confirmBtn.isVisible().catch(() => false)) {
           await confirmBtn.click().catch(() => {});
         }
 
         blocked++;
+        blockedThisScan = true;
         console.log(`       🔒  Blocked ${author}  (#${blocked}/${MAX_BLOCKS})`);
+
+        // Give FB time to update its DOM and avoid accidental double‑clicks
+        await page.waitForTimeout(AFTER_BLOCK_DELAY);
+        await wiggleScroll(page); // keep the feed "alive"
       } catch (err) {
         console.log(`       ⚠️  Could not block ${author} — ${(err as Error).message}`);
         await page.keyboard.press('Escape').catch(() => {}); // close menu if still open
-      }
 
-      await page.waitForTimeout(600); // small delay so Facebook can update the DOM
+        // If the error smells like a timeout, reload the feed and restart the scan loop
+        if (/timeout/i.test((err as Error).message)) {
+          await reloadFeed(page);
+          break; // break the for‑loop → while‑loop will iterate again with fresh DOM
+        }
+
+        await wiggleScroll(page);
+      }
+    }
+
+    // Update scan counter based on whether any blocks occurred
+    if (blockedThisScan) {
+      scansWithoutBlocks = 0;
+    } else {
+      scansWithoutBlocks++;
     }
 
     await scrollToLoadMore(page);
-    scrolls++;
   }
 }
 
@@ -173,7 +215,7 @@ async function blockViaFollowButtons(page: Page) {
     await login(page);
     console.log('✅  Logged in — starting block loop');
     await blockViaFollowButtons(page);
-    console.log('\n🎉  Finished — reached MAX_BLOCKS or scroll limit');
+    console.log('\n🎉  Finished — reached MAX_BLOCKS or scan limit');
   } catch (err) {
     console.error(err);
   } finally {
